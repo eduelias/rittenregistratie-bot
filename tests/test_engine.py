@@ -124,6 +124,42 @@ def test_unknown_destination_resolved_by_location(settings):
     assert "Damrak 1" in reply
 
 
+@pytest.mark.parametrize("answer", ["text", "location", "known_place"])
+@pytest.mark.parametrize("reported, answered, expected_day", [
+    (datetime(2026, 6, 1, 23, 59), datetime(2026, 6, 2, 0, 1), "2026-06-01"),
+    (datetime(2026, 12, 31, 23, 59), datetime(2027, 1, 1, 0, 1), "2026-12-31"),
+])
+def test_pending_trip_keeps_original_date_after_restart(settings, answer, reported, answered,
+                                                        expected_day):
+    eng = Engine(settings)
+    eng.handle_text("145050 Gym", "31612345678", now=reported)
+    eng = Engine(settings)
+    if answer == "location":
+        reply = eng.handle_location("31612345678", 52.37, 4.90,
+                                    address="Sportlaan 1, Almere", now=answered)
+    else:
+        reply = eng.handle_text("Office" if answer == "known_place" else "Sportlaan 1, Almere",
+                                "31612345678", now=answered)
+    assert reply.logged
+    assert eng.exporter.years("default_car") == [2026]
+    assert _rows(eng)[1][0:3] == (expected_day, 145000, 145050)
+
+
+def test_legacy_pending_trip_without_timestamp_still_exports(settings):
+    from rittenregistratie.state import State, StateStore
+
+    StateStore(settings.state_file("default_car")).save(State(
+        last_odometer=145000, last_address="Home", pending={
+            "end_odo": 145050, "destination": "Gym", "is_private": False,
+            "note": "", "raw": "145050 Gym", "sender": "31612345678",
+        },
+    ))
+    eng = Engine(settings)
+    reply = eng.handle_text("Sportlaan 1, Almere", "31612345678", now=datetime(2026, 6, 2))
+    assert reply.logged
+    assert _rows(eng)[1][0:3] == ("2026-06-02", 145000, 145050)
+
+
 def test_private_unknown_destination_not_prompted(settings):
     eng = Engine(settings)
     reply = eng.handle_text("145030 beach private", "31612345678", now=datetime(2026, 1, 5, 9, 0))
@@ -157,12 +193,14 @@ def test_learned_address_goes_to_data_not_config(settings):
 
 def test_new_trip_while_pending_is_not_swallowed_as_address(settings):
     eng = Engine(settings)
-    eng.handle_text("145050 shr and back home", "31612345678", now=datetime(2026, 1, 5, 9, 0))
+    eng.handle_text("145050 shr and back home", "31612345678", now=datetime(2025, 12, 31, 23, 59))
     reply = eng.handle_text("145140 Office", "31612345678", now=datetime(2026, 1, 5, 9, 5))
     assert "dropped the pending trip" in reply.lower()
     assert "140 km" in reply  # pending dropped, so the trip starts at the seed 145000
     rows = _rows(eng)
     assert len(rows) == 2  # header + the Office trip only
+    assert eng.exporter.years("default_car") == [2026]
+    assert rows[1][0] == "2026-01-05"  # a replacement trip has its own date
     assert rows[1][1] == 145000 and rows[1][2] == 145140
     assert rows[1][4] == "B St, Amsterdam"
     # No bogus location learned.

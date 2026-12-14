@@ -33,7 +33,7 @@ from datetime import date
 from typing import List, Optional
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.cell.cell import Cell, ILLEGAL_CHARACTERS_RE
 from openpyxl.worksheet.worksheet import Worksheet
 
 from .models import Trip, TripType
@@ -85,19 +85,19 @@ class ExcelWriter:
         return wb, ws, path
 
     @staticmethod
-    def _row(trip: Trip, number: int) -> list:
+    def _row(ws: Worksheet, trip: Trip, number: int) -> list:
         """``number`` is the trip's Ritnummer: its place among that day's trips."""
         return [
             trip.date.strftime("%Y-%m-%d"),
             trip.start_odo,
             trip.end_odo,
-            _text(trip.start_address),
-            _text(trip.end_address),
-            _text(trip.route),  # only populated when the usual route was not taken
+            _text(ws, trip.start_address),
+            _text(ws, trip.end_address),
+            _text(ws, trip.route),  # only populated when the usual route was not taken
             _pb(trip.trip_type),
             trip.private_detour_km or "",
             number,
-            _text(trip.driver),
+            _text(ws, trip.driver),
         ]
 
     def write_all(self, year: int, trips: List[Trip], car=None) -> Path:
@@ -115,7 +115,7 @@ class ExcelWriter:
         per_day: Counter = Counter()
         for trip in trips:
             per_day[trip.date.date()] += 1
-            ws.append(self._row(trip, per_day[trip.date.date()]))
+            ws.append(self._row(ws, trip, per_day[trip.date.date()]))
         if car is not None:
             car_sheet(wb, car, year, trips)
         wb.save(path)
@@ -126,15 +126,17 @@ class ExcelWriter:
         wb, ws, path = self._open(year)
         day = trip.date.strftime("%Y-%m-%d")
         number = 1 + sum(1 for (d,) in ws.iter_rows(min_row=2, max_col=1, values_only=True) if d == day)
-        ws.append(self._row(trip, number))
+        ws.append(self._row(ws, trip, number))
         wb.save(path)
         return path
 
 
-def _text(value: str) -> str:
-    """Excel refuses control characters. One pasted into an address would
-    otherwise block that year's export for good; the ledger keeps what was sent."""
-    return ILLEGAL_CHARACTERS_RE.sub("", value or "")
+def _text(ws: Worksheet, value: str) -> Cell:
+    """Keep user text literal, even formulas and error codes; strip characters
+    Excel refuses. The ledger keeps what was sent."""
+    cell = Cell(ws, value=ILLEGAL_CHARACTERS_RE.sub("", value or ""))
+    cell.data_type = "s"
+    return cell
 
 
 def _nl_date(iso: str) -> str:
@@ -163,7 +165,7 @@ def car_sheet(wb: Workbook, car, year: int, trips: List[Trip]) -> None:
          if days else "0"),
     ]
     for label, value in rows:
-        ws.append([label, _text(value) if isinstance(value, str) else value])
+        ws.append([label, _text(ws, value) if isinstance(value, str) else value])
         ws.cell(ws.max_row, 1).font = Font(bold=True)
         ws.cell(ws.max_row, 2).alignment = Alignment(horizontal="left")
 

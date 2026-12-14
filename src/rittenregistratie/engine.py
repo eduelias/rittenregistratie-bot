@@ -710,6 +710,7 @@ class Engine:
             and not self.book(car).is_known(parsed.destination)
         ):
             state.pending = {
+                "timestamp": now.isoformat(timespec="seconds"),
                 "end_odo": parsed.end_odo,
                 "destination": parsed.destination,
                 "is_private": is_private,
@@ -801,6 +802,8 @@ class Engine:
     ) -> str:
         pending = state.pending or {}
         destination = pending.get("destination", "")
+        # Older pending trips have no timestamp; keep their previous reply-time fallback.
+        reported_at = datetime.fromisoformat(pending["timestamp"]) if "timestamp" in pending else now
         # Learn the location so it is not asked again. Learned entries live in
         # data/, separate from the committed seed config.
         self._learn(car, destination, address)
@@ -810,7 +813,7 @@ class Engine:
             # The car logged this drive (or a later one) while the address was awaited.
             return Reply(t("trip.already", label=car.label, odo=state.last_odometer))
         return self._commit_trip(
-            car, store, state, now,
+            car, store, state, reported_at,
             end_odo=pending["end_odo"],
             destination=destination,
             is_private=pending.get("is_private", False),
