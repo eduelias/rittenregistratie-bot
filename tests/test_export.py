@@ -64,6 +64,42 @@ def test_generate_replaces_previous_export(svc):
     assert len(_rows(res.path)) == 3  # header + 2, not appended twice
 
 
+@pytest.mark.parametrize("text", ["=1+1", "\x01=1+1", "#REF!", "+123", "@Office"])
+def test_export_preserves_user_fields_as_literal_text(tmp_path, text):
+    import yaml
+
+    settings = Settings(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
+    settings.config_dir.mkdir()
+    settings.cars_file.write_text(yaml.safe_dump({"car": {
+        "label": text, "make_model": text, "plate": text,
+        "phones": ["31611111111", "31622222222"],
+        "drivers": {"31611111111": text},
+    }}))
+    ledger = RawLedger(settings.raw_ledger_file("car"))
+    ledger.append(RawTrip(
+        timestamp="2026-03-01T08:00:00", start_odo=100, end_odo=140,
+        start_address=text, end_address=text, destination_raw=text,
+        is_private=False, sender="31611111111",
+    ))
+    bus = EventBus()
+
+    def route(payload):
+        payload["trips"][0]["route"] = text
+
+    bus.on(EXPORT_PRE_GENERATE, route)
+    path = ExportService(settings, bus).generate("car", 2026).path
+    wb = load_workbook(path)
+    expected = text.replace("\x01", "")
+    for sheet, addresses in (("Ritten", ("D2", "E2", "F2", "J2")),
+                             ("Auto", ("B1", "B2", "B3"))):
+        for address in addresses:
+            cell = wb[sheet][address]
+            assert (cell.value, cell.data_type) == (expected, "s")
+    assert (wb["Ritten"]["B2"].value, wb["Ritten"]["B2"].data_type) == (100, "n")
+    assert ledger.read_all()[0].end_address == text
+    wb.close()
+
+
 def test_pre_generate_handler_output_is_what_gets_written(svc):
     s, bus, settings = svc
     seen = {}
